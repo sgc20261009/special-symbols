@@ -53,7 +53,7 @@
 
 <script>
   // 符号数据：glyph 字符、name 名称、code 编码说明
-  // 钢筋级别符号为工程字体图形（无 Unicode 码位），用 body(SVG 路径) 描述，点击复制为图片
+  // 无 Unicode 码位的工程/图形符号用 body(SVG 路径) 描述，点击复制为图片
   const SYMBOLS = [
     {g:'★', n:'实心五角星', c:'U+2605'},
     {g:'❤', n:'红心',       c:'U+2764'},
@@ -81,7 +81,9 @@
     {body:'<circle cx="20" cy="20" r="11"/><line x1="20" y1="2" x2="20" y2="38"/>', n:'一级 HPB300', c:'钢筋·光圆'},
     {body:'<circle cx="20" cy="20" r="11"/><line x1="20" y1="2" x2="20" y2="38"/><line x1="9" y1="35" x2="31" y2="35"/>', n:'二级 HRB335', c:'钢筋·带肋'},
     {body:'<circle cx="20" cy="20" r="11"/><line x1="16" y1="2" x2="16" y2="38"/><line x1="24" y1="2" x2="24" y2="38"/><line x1="9" y1="35" x2="31" y2="35"/>', n:'三级 HRB400', c:'钢筋·带肋'},
-    {body:'<circle cx="20" cy="20" r="11"/><line x1="16" y1="2" x2="16" y2="38"/><line x1="24" y1="2" x2="24" y2="38"/><line x1="9" y1="35" x2="31" y2="35"/><line x1="9" y1="5" x2="31" y2="5"/>', n:'四级 HRB500', c:'钢筋·带肋'}
+    {body:'<circle cx="20" cy="20" r="11"/><line x1="16" y1="2" x2="16" y2="38"/><line x1="24" y1="2" x2="24" y2="38"/><line x1="9" y1="35" x2="31" y2="35"/><line x1="9" y1="5" x2="31" y2="5"/>', n:'四级 HRB500', c:'钢筋·带肋'},
+    // 半黑方框 A：左白右黑圆角方框 + 字母 A，无 Unicode 码位，复制为图片
+    {body:'<rect x="4" y="4" width="32" height="32" rx="5" fill="#ffffff" stroke="#000000" stroke-width="2.6"/><line x1="11.5" y1="30" x2="19.5" y2="13" stroke="#000000" stroke-width="3.1"/><line x1="13.5" y1="23.5" x2="22" y2="23.5" stroke="#000000" stroke-width="3.0"/><path d="M20.5 4 H31 A5 5 0 0 1 36 9 V31 A5 5 0 0 1 31 36 H20.5 Z" fill="#000000" stroke="none"/><rect x="4" y="4" width="32" height="32" rx="5" fill="none" stroke="#000000" stroke-width="2.6"/>', n:'半黑方框 A', c:'图形·A'}
   ];
 
   const grid = document.getElementById('grid');
@@ -95,7 +97,7 @@
     el.className = 'sym';
     if(s.body){
       el.innerHTML = '<div class="glyph">'+SVG_OPEN+s.body+'</svg></div><div class="code">'+s.c+'</div><div class="name">'+s.n+'</div>';
-      el.addEventListener('click', ()=> copyRebar(s));
+      el.addEventListener('click', ()=> copyGraphic(s));
     } else {
       el.innerHTML = '<div class="glyph">'+s.g+'</div><div class="code">'+s.c+'</div><div class="name">'+s.n+'</div>';
       el.addEventListener('click', ()=> copy(s.g));
@@ -132,32 +134,83 @@
     done();
   }
 
-  // 钢筋符号：转成 PNG 图片写入剪贴板，便于粘贴到 Word 等文档；不支持时退化为复制名称文字
-  function copyRebar(s){
+  // 图形符号：转成 PNG 图片写入剪贴板，便于粘贴到 Word / Excel 等文档
+  // 依次尝试：Clipboard API 原生 PNG → 选中图片 execCommand('copy') → 文字兜底
+  function copyGraphic(s){
     const label = s.c + ' ' + s.n;
-    const fail = ()=> copy(label);
+    const fail = ()=> showToast('图片复制受限，已复制文字：'+label);
+    const done = ()=> showToast('已复制符号图片：'+(s.c === '钢筋·光圆' || s.c === '钢筋·带肋' ? s.c+' ' : '')+s.n);
     const svgText = SVG_OPEN.replace('stroke="currentColor"', 'stroke="#000000"').replace('<svg ', '<svg width="240" height="240" ') + s.body + '</svg>';
     const url = URL.createObjectURL(new Blob([svgText], {type:'image/svg+xml;charset=utf-8'}));
     const img = new Image();
     img.onload = ()=>{
+      let dataUrl;
       try {
         const canvas = document.createElement('canvas');
         canvas.width = 240; canvas.height = 240;
         const ctx = canvas.getContext('2d');
         ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 240, 240);
         ctx.drawImage(img, 0, 0, 240, 240);
+        dataUrl = canvas.toDataURL('image/png');
         canvas.toBlob(blob=>{
           URL.revokeObjectURL(url);
-          if(blob && navigator.clipboard && navigator.clipboard.write && window.ClipboardItem){
-            navigator.clipboard.write([new ClipboardItem({'image/png': blob})])
-              .then(()=> showToast('已复制钢筋符号图片：'+s.c))
-              .catch(fail);
-          } else { fail(); }
+          if(!blob) return copy(label);
+          tryClipboardPng(blob, dataUrl).then(ok=>{
+            if(ok) return done();
+            return copyImageBySelection(dataUrl).then(ok2=> ok2 ? done() : copy(label));
+          });
         }, 'image/png');
-      } catch(e){ URL.revokeObjectURL(url); fail(); }
+      } catch(e){ URL.revokeObjectURL(url); copy(label); }
     };
-    img.onerror = ()=>{ URL.revokeObjectURL(url); fail(); };
+    img.onerror = ()=>{ URL.revokeObjectURL(url); copy(label); };
     img.src = url;
+  }
+
+  // 同时写 image/png 与 text/html(img)，Excel / Word 优先按图片粘贴；不写 text/plain 避免被当成文字
+  async function tryClipboardPng(blob, dataUrl){
+    if(!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem)) return false;
+    const html = '<img src="' + dataUrl + '">';
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'image/png': blob,
+        'text/html': new Blob([html], {type:'text/html'})
+      })]);
+      return true;
+    } catch(e){}
+    try {
+      await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]);
+      return true;
+    } catch(e){ return false; }
+  }
+
+  // 兼容预览面板 / 非安全上下文：选中图片节点后用 execCommand 复制，浏览器会写入 PNG
+  function copyImageBySelection(dataUrl){
+    return new Promise(resolve=>{
+      const holder = document.createElement('div');
+      holder.contentEditable = 'true';
+      holder.style.cssText = 'position:fixed;left:0;top:0;opacity:0.01;z-index:-1;pointer-events:none;';
+      const pic = document.createElement('img');
+      pic.src = dataUrl;
+      holder.appendChild(pic);
+      document.body.appendChild(holder);
+      const finish = ok=>{
+        const sel = window.getSelection();
+        if(sel) sel.removeAllRanges();
+        document.body.removeChild(holder);
+        resolve(ok);
+      };
+      pic.onload = ()=>{
+        try {
+          const range = document.createRange();
+          range.selectNode(pic);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          finish(!!document.execCommand('copy'));
+        } catch(e){ finish(false); }
+      };
+      pic.onerror = ()=> finish(false);
+    });
   }
 </script>
 </body>
